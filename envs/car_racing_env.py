@@ -1,0 +1,408 @@
+import gymnasium as gym
+from gymnasium import spaces
+import numpy as np
+import matplotlib.pyplot as plt
+import math
+from enum import IntEnum
+
+from config.gym_env_config import GymEnvConfig
+
+
+class PacejkaVehicleState(IntEnum):
+    X = 0
+    Y = 1
+    YAW = 2
+    VX_B = 3
+    VY_B = 4
+    YAW_RATE = 5
+
+
+class PacejkaVehicle:
+    """6-DOF Dynamic Vehicle Model with Pacejka Tire Model (Bicycle Model approximation)"""
+    def __init__(self, config: GymEnvConfig):
+        self._param_lr = config.lr
+        self._param_eps = config.eps
+        self._param_Cm1 = config.Cm1
+        self._param_Cm2 = config.Cm2
+        self._param_Cd0 = config.Cd0
+        self._param_Cd1 = config.Cd1
+        self._param_Cd2 = config.Cd2
+        self._param_Bf = config.Bf
+        self._param_Cf = config.Cf
+        self._param_Df = config.Df
+        self._param_Br = config.Br
+        self._param_Cr = config.Cr
+        self._param_Dr = config.Dr
+        self._param_lf = config.lf
+        self._param_m = config.m
+        self._param_I = config.I
+
+        self._param_max_steer = config.delta_max
+        self._param_max_throttle = config.T_max
+        self._param_vx_max = config.vx_max
+        self._param_vy_min = config.vy_min
+        self._param_vy_max = config.vy_max
+        self._param_dyaw_min = config.dyaw_min
+        self._param_dyaw_max = config.dyaw_max
+
+        self._param_gamma = config.gamma
+        self._param_dt = config.dt
+
+    def pacejka(self, alpha, B, C, D, E):
+        """Calculate lateral tire force using Pacejka Magic Formula"""
+        return D * np.sin(C * np.arctan(B * alpha - E * (B * alpha - np.arctan(B * alpha))))
+
+    def ode(self, state, action):
+        """Calculate state derivatives"""
+        px, py, yaw, vx_b, vy_b, yaw_rate = state
+        steer, throttle = action
+
+        #   Slip Angles
+        #   Approximation of arctan(w/x) with a polynomial of degree 3
+        #   to overcome the discontinuity at x=0. This is needed to avoid
+        #   numerical problems with the atan function. The approximation
+        #   is applied for x < eps and has the same value and derivative at
+        #   x=eps as the atan function.
+        w_r = -vy_b + self._param_lr * yaw_rate
+        b_r = 0.5 * w_r / (self._param_eps * self._param_eps + w_r * w_r) + 3 / (2 * self._param_eps) * np.arctan(w_r / self._param_eps)
+        c_r = -1 / (2 * self._param_eps * self._param_eps * self._param_eps) * np.arctan(w_r / self._param_eps) - w_r / (2 * self._param_eps * self._param_eps) * 1 / (
+            w_r * w_r + self._param_eps * self._param_eps
+        )
+        g_r = b_r * vx_b + c_r * vx_b * vx_b * vx_b
+
+        w_f = -vy_b - self._param_lr * yaw_rate
+        b_f = 0.5 * w_f / (self._param_eps * self._param_eps + w_f * w_f) + 3 / (2 * self._param_eps) * np.arctan(w_f / self._param_eps)
+        c_f = -1 / (2 * self._param_eps * self._param_eps * self._param_eps) * np.arctan(w_f / self._param_eps) - w_f / (2 * self._param_eps * self._param_eps) * 1 / (
+            w_f * w_f + self._param_eps * self._param_eps
+        )
+        g_f = b_f * vx_b + c_f * vx_b * vx_b * vx_b
+
+        ar = g_r if vx_b < self._param_eps else math.atan2(-vy_b + self._param_lr * yaw_rate, vx_b)
+        af = g_f if vx_b < self._param_eps else steer + math.atan2(-vy_b - self._param_lr * yaw_rate, vx_b)
+
+        # forces on the wheels
+        Fm = (self._param_Cm1 - self._param_Cm2 * vx_b) * throttle  # motor force
+        Ffriction = np.sign(vx_b) * (-self._param_Cd0 - self._param_Cd1 * vx_b - self._param_Cd2 * vx_b * vx_b)  # friction force
+
+        Fx_f = Fm * (1 - self._param_gamma)  # front wheel force, x component
+        Fx_r = Fm * self._param_gamma  # rear wheel force, x component
+
+        Fy_f = self._param_Df * np.sin(self._param_Cf * np.arctan(self._param_Bf * af))  # front wheel force, y component
+        Fy_r = self._param_Dr * np.sin(self._param_Cr * np.arctan(self._param_Br * ar))  # rear wheel force, y component
+
+        # dynamics including apparent forces
+        Fx = Fx_r + Fx_f * np.cos(steer) - Fy_f * np.sin(steer) + self._param_m * vy_b * yaw_rate + Ffriction
+        Fy = Fy_r + Fx_f * np.sin(steer) + Fy_f * np.cos(steer) - self._param_m * vx_b * yaw_rate
+        Mz = Fy_f * self._param_lf * np.cos(steer) + Fx_f * self._param_lf * np.sin(steer) - Fy_r * self._param_lr
+
+        # Equations of Motion
+        dx = vx_b * np.cos(yaw) - vy_b * np.sin(yaw)
+        dy = vx_b * np.sin(yaw) + vy_b * np.cos(yaw)
+        dyaw = yaw_rate
+        dvx = Fx / self._param_m
+        dvy = Fy / self._param_m
+        dyaw_rate = Mz / self._param_I
+
+        return np.array([dx, dy, dyaw, dvx, dvy, dyaw_rate])
+
+    @property
+    def max_steer(self):
+        return self._param_max_steer
+    
+    @property
+    def max_throttle(self):
+        return self._param_max_throttle
+
+    @property
+    def car_length(self):
+        return self._param_lf + self._param_lr
+
+
+    def step_dynamics(self, state, action):
+        """RK4 Integration"""
+        action = np.clip(action, [-self._param_max_steer, 0.], [self._param_max_steer, self._param_max_throttle])
+        dt = self._param_dt
+
+        k1 = self.ode(state, action)
+        k2 = self.ode(state + 0.5 * dt * k1, action)
+        k3 = self.ode(state + 0.5 * dt * k2, action)
+        k4 = self.ode(state + dt * k3, action)
+        new_state = state + (dt / 6.0) * (k1 + 2*k2 + 2*k3 + k4)
+
+        new_state[PacejkaVehicleState.VX_B.value] = np.clip(new_state[PacejkaVehicleState.VX_B.value], 0, self._param_vx_max)  # vx
+        new_state[PacejkaVehicleState.VY_B.value] = np.clip(new_state[PacejkaVehicleState.VY_B.value], self._param_vy_min, self._param_vy_max)  # vy
+        new_state[PacejkaVehicleState.YAW_RATE.value] = np.clip(new_state[PacejkaVehicleState.YAW_RATE.value], self._param_dyaw_min, self._param_dyaw_max)  # yaw_rate
+
+        return new_state
+
+
+class Track:
+    """Loads track from YAML and handles spatial queries"""
+    def __init__(self, yaml_path):
+        import yaml
+        with open(yaml_path, 'r') as f:
+            data = yaml.safe_load(f)
+            track_config = data.get('track', {})
+            if track_config is None:
+                raise ValueError(f"Track configuration is missing in {yaml_path}")
+
+            self._track_width = track_config.get('trackWidth', 0.85)
+            self._track_length = track_config.get('trackLength', 10.0)
+            xCoords = np.array(track_config.get('xCoords', []))
+            yCoords = np.array(track_config.get('yCoords', []))
+            self._trajectory_coordinates = np.column_stack((xCoords, yCoords))
+            self._x_rate = np.array(track_config.get('xRate', []))
+            self._y_rate = np.array(track_config.get('yRate', []))
+            self._tangent_angle = self.unwrap_yaw_angle(np.array(track_config.get('tangentAngle', [])))
+            self._arc_length = np.array(track_config.get('arcLength', []))
+
+
+    def unwrap_yaw_angle(self, tangent_angle):
+        tangent_angle_unwrapped = [0] * 2 * len(tangent_angle)
+        for i in range(len(tangent_angle)):
+            tangent_angle_unwrapped[i] = tangent_angle[i]
+            tan_ang = tangent_angle[i]
+            if i == 0:
+                tangent_angle_unwrapped[i] = tan_ang
+            else:
+                diff = tan_ang - tangent_angle_unwrapped[i - 1]
+                if abs(diff) < 1.0:
+                    tangent_angle_unwrapped[i] = tan_ang
+                else:
+                    tangent_angle_unwrapped[i] = math.pi + (math.pi + tan_ang)
+
+        for i in range(len(tangent_angle), len(tangent_angle_unwrapped)):
+            tangent_angle_unwrapped[i] = (
+                tangent_angle_unwrapped[i - len(tangent_angle)] + 2.0 * math.pi
+            )
+
+        return tangent_angle_unwrapped
+
+    def get_closest_track_point_idx(self, query_point: np.ndarray):
+        dist = np.linalg.norm(self._trajectory_coordinates - query_point, axis=1)
+        dist_min = np.argmin(dist)
+        return dist_min, dist[dist_min]
+
+    def get_closest_trajectory_point(self, query_point):
+        point_idx, best_distance = self.get_closest_track_point_idx(query_point)
+        return self._trajectory_coordinates[point_idx, :], best_distance
+
+    def get_info(self, state: np.ndarray):
+        track_point_idx, lateral_error = self.get_closest_track_point_idx(state[:PacejkaVehicleState.Y.value + 1])
+        tangent_angle = self._tangent_angle[track_point_idx]
+        heading_error = np.abs(tangent_angle - state[PacejkaVehicleState.YAW.value])
+        return self._arc_length[track_point_idx], lateral_error, heading_error
+    
+    def get_track_error(self, state: np.ndarray):
+        track_idx, _ = self.get_closest_track_point_idx(state[:PacejkaVehicleState.Y.value + 1])
+
+        closest_pt = self._trajectory_coordinates[track_idx, :]
+        next_idx = (track_idx + 1) % self._trajectory_coordinates.shape[0] # Roll over
+        next_pt = self._trajectory_coordinates[next_idx, :]  # Operator Handles roll over
+
+        # Calculate Side
+        # -1 if car on the left of the track, +1 if car on the right of track
+        side = (((next_pt[0] - closest_pt[0]) * (state[PacejkaVehicleState.Y.value] - closest_pt[1]) -
+                 (next_pt[1] - closest_pt[1]) * (state[PacejkaVehicleState.X.value] - closest_pt[0])) > 0) * (-2.0) + 1.0
+
+        # Calculate lateral error
+        err_num = np.abs((next_pt[1] - closest_pt[1]) * state[PacejkaVehicleState.X.value] - (next_pt[0] - closest_pt[0]) * state[PacejkaVehicleState.Y.value] \
+                            + next_pt[0] * closest_pt[1] - next_pt[1] * closest_pt[0])
+        err_den = np.linalg.norm(next_pt - closest_pt)
+        print(f"Track Error Calculation: num={err_num:.4f}, den={err_den:.4f}, side={side}, lat_error={err_num / err_den:.4f}")
+        lat_error = err_num / err_den
+        return track_idx, side, lat_error
+
+
+    @property
+    def trajectory_coordinates(self):
+        return self._trajectory_coordinates
+    
+    @property
+    def tangent_angle(self):
+        return self._tangent_angle
+    
+    @property
+    def x_rate(self):
+        return self._x_rate
+    
+    @property
+    def y_rate(self):
+        return self._y_rate
+    
+    @property
+    def track_width(self):
+        return self._track_width
+
+    @property
+    def track_length(self):
+        return self._track_length
+
+
+class CarRacingPacejkaEnv(gym.Env):
+    metadata = {'render_modes': ['human']}
+
+    def __init__(self, config:GymEnvConfig, track_yaml: str, render_mode=None):
+        super().__init__()
+        self.vehicle = PacejkaVehicle(config)
+        self.track = Track(track_yaml)
+        self.render_mode = render_mode
+        self.dt = config.dt
+        
+        # Action: [Steering angle, Throttle]
+        # Steering: -1 to 1 (mapped to -max_steer to max_steer)
+        # Throttle: -1 to 1 (0 to Throttle)
+        self.action_space = spaces.Box(
+            low=np.array([np.float32(-1.0), np.float32(-1.0)]), 
+            high=np.array([np.float32(1.0), np.float32(1.0)]), 
+            dtype=np.float32
+        )
+        
+        # Observation: State
+        self.observation_space = spaces.Box(
+            low=-np.inf, high=np.inf, shape=(6,), dtype=np.float32
+        )
+        
+        # State: [x, y, yaw, vx, vy, r]
+        self.state = None
+        self.prev_progress = 0
+        self.num_laps = 0
+        self.fig, self.ax = None, None
+
+
+    def reset(self, seed=None, options=None):
+        super().reset(seed=seed)
+        
+        # Start at the first centerline point, facing the right direction
+        start_idx = np.random.randint(0, self.track.trajectory_coordinates.shape[0])
+        x, y = self.track.trajectory_coordinates[start_idx, :]
+        yaw = self.track.tangent_angle[start_idx]
+
+        x += np.random.uniform(-0.05, 0.05)
+        y += np.random.uniform(-0.05, 0.05)
+        yaw += np.random.uniform(-0.1, 0.1)
+        vx_b = np.random.uniform(0.0, 0.5)
+        vy_b = np.random.uniform(-0.1, 0.1)
+        yaw_rate = np.random.uniform(-0.1, 0.1)
+        
+        self.state = np.array([x, y, yaw, vx_b, vy_b, yaw_rate], dtype=np.float64)
+
+        obs = self._get_obs()
+        progress, lateral_error, heading_error = self.track.get_info(self.state)
+        self.prev_progress = progress
+        self.start_progress = progress
+        self.num_laps = 0
+        
+        return obs, {
+            'progress': progress,
+            'lateral_error': lateral_error,
+            'heading_error': heading_error
+        }
+
+
+    def _get_obs(self):
+        return self.state.copy()
+
+    
+    def normalize_action(self, action: np.ndarray):
+         # Map to [-1, 1]
+        normalized_steer = action[0] / self.vehicle.max_steer
+        normalized_throttle = action[1] / self.vehicle.max_throttle * 2.0 - 1.0
+        return np.array([normalized_steer, normalized_throttle])
+
+
+    def map_normalized_action_to_vehicle_action(self, action: np.ndarray):
+        # Map normalized action to vehicle limits
+        steer = action[0] * self.vehicle.max_steer # Map [-1, 1] to [-max_steer, max_steer]
+        throttle = (action[1] + 1) / 2 * self.vehicle.max_throttle  # Map [-1, 1] to [0, max_throttle]
+        return np.array([steer, throttle])
+
+
+    def step(self, normalized_action: np.ndarray):
+        vehicle_action = self.map_normalized_action_to_vehicle_action(normalized_action)
+        self.state = self.vehicle.step_dynamics(self.state, vehicle_action)
+
+        # Get track info
+        progress, lateral_error, heading_error = self.track.get_info(self.state)
+        # Handle lap counting and progress wrapping [HARD CODED PARAMETERS]
+        if self.prev_progress >= (self.num_laps + 0.95) * self.track.track_length and progress < 0.05 * self.track.track_length:
+            self.num_laps += 1
+            print(f"Lap Completed! Total Laps: {self.num_laps}")
+        progress += self.num_laps * self.track.track_length
+
+        # Calculate Reward
+        progress_reward = (progress - self.prev_progress) / self.dt * 0.1
+        centerline_penalty = -abs(lateral_error) * 0.1
+        heading_penalty = -abs(heading_error) * 0.05
+        speed_reward = self.state[PacejkaVehicleState.VX_B.value] * 0.001
+
+        reward = progress_reward + centerline_penalty + heading_penalty + speed_reward
+
+        # Check Termination
+        terminated = False
+        if abs(lateral_error) > (self.track.track_width / 2.0):
+            terminated = True
+            reward -= 10.0 # Off-track penalty
+
+        if (progress - self.start_progress) >= self.track.track_length * 2.0: # Two laps completed
+            terminated = True
+            reward += 100.0 # Lap completion reward
+
+        # Truncation (Time limit)
+        truncated = False
+        
+        self.prev_progress = progress
+        
+        if self.render_mode == "human":
+            self.render(vehicle_action)
+
+        info = {
+            'progress': progress,
+            'lateral_error': lateral_error,
+            'heading_error': heading_error
+        }
+            
+        return self._get_obs(), reward, terminated, truncated, info
+
+    def render(self, vehicle_action=None):
+        if self.fig is None:
+            plt.ion()
+            self.fig, self.ax = plt.subplots(figsize=(8, 8))
+        
+        self.ax.clear()
+        
+        # Draw Track
+        self.ax.plot(self.track.trajectory_coordinates[:, 0], self.track.trajectory_coordinates[:, 1], 'k--', alpha=0.5)
+        self.ax.plot(
+            self.track.trajectory_coordinates[:, 0] + self.track.y_rate * self.track.track_width / 2,
+            self.track.trajectory_coordinates[:, 1] - self.track.x_rate * self.track.track_width / 2,
+            markersize=1,
+        )
+        self.ax.plot(
+            self.track.trajectory_coordinates[:, 0] - self.track.y_rate * self.track.track_width / 2,
+            self.track.trajectory_coordinates[:, 1] + self.track.x_rate * self.track.track_width / 2,
+            markersize=1,
+        )
+        
+        # Draw Car
+        x, y, yaw, vx, _, _ = self.state
+        dx = 1.5 * self.vehicle.car_length * np.cos(yaw)
+        dy = 1.5 * self.vehicle.car_length * np.sin(yaw)
+        self.ax.plot([x - dx, x + dx], [y - dy, y + dy], color="tab:blue", linewidth=2) # Heading arrow
+        self.ax.plot(x, y, color="tab:blue", marker="o", markersize=6) # Car center
+
+        if vehicle_action is not None:
+            steer, _ = vehicle_action
+            dx_steer = 1.5 * self.vehicle.car_length *  np.cos(yaw + steer)
+            dy_steer = 1.5 * self.vehicle.car_length *  np.sin(yaw + steer)
+            self.ax.plot([x, x + dx_steer], [y, y + dy_steer], color="tab:orange", linewidth=2) # Steering direction
+
+        self.ax.set_aspect('equal')
+        self.ax.set_title(f"Speed: {vx:.1f} m/s")
+        
+        plt.pause(0.01)
+
+    def close(self):
+        if self.fig is not None:
+            plt.close()
+            self.fig, self.ax = None, None
