@@ -1,5 +1,8 @@
 import gymnasium as gym
 from gymnasium import spaces
+from tensordict import TensorDict
+from torch import Tensor
+import torch
 import numpy as np
 import matplotlib.pyplot as plt
 import math
@@ -70,7 +73,7 @@ class PacejkaVehicle:
         )
         g_r = b_r * vx_b + c_r * vx_b * vx_b * vx_b
 
-        w_f = -vy_b - self._param_lr * yaw_rate
+        w_f = -vy_b - self._param_lf * yaw_rate
         b_f = 0.5 * w_f / (self._param_eps * self._param_eps + w_f * w_f) + 3 / (2 * self._param_eps) * np.arctan(w_f / self._param_eps)
         c_f = -1 / (2 * self._param_eps * self._param_eps * self._param_eps) * np.arctan(w_f / self._param_eps) - w_f / (2 * self._param_eps * self._param_eps) * 1 / (
             w_f * w_f + self._param_eps * self._param_eps
@@ -78,7 +81,7 @@ class PacejkaVehicle:
         g_f = b_f * vx_b + c_f * vx_b * vx_b * vx_b
 
         ar = g_r if vx_b < self._param_eps else math.atan2(-vy_b + self._param_lr * yaw_rate, vx_b)
-        af = g_f if vx_b < self._param_eps else steer + math.atan2(-vy_b - self._param_lr * yaw_rate, vx_b)
+        af = g_f if vx_b < self._param_eps else steer + math.atan2(-vy_b - self._param_lf * yaw_rate, vx_b)
 
         # forces on the wheels
         Fm = (self._param_Cm1 - self._param_Cm2 * vx_b) * throttle  # motor force
@@ -190,7 +193,7 @@ class Track:
     def get_info(self, state: np.ndarray):
         track_point_idx, lateral_error = self.get_closest_track_point_idx(state[:PacejkaVehicleState.Y.value + 1])
         tangent_angle = self._tangent_angle[track_point_idx]
-        heading_error = np.abs(tangent_angle - state[PacejkaVehicleState.YAW.value])
+        heading_error = (tangent_angle - state[PacejkaVehicleState.YAW.value] + math.pi) % (2 * math.pi) - math.pi
         return self._arc_length[track_point_idx], lateral_error, heading_error
     
     def get_track_error(self, state: np.ndarray):
@@ -209,7 +212,7 @@ class Track:
         err_num = np.abs((next_pt[1] - closest_pt[1]) * state[PacejkaVehicleState.X.value] - (next_pt[0] - closest_pt[0]) * state[PacejkaVehicleState.Y.value] \
                             + next_pt[0] * closest_pt[1] - next_pt[1] * closest_pt[0])
         err_den = np.linalg.norm(next_pt - closest_pt)
-        print(f"Track Error Calculation: num={err_num:.4f}, den={err_den:.4f}, side={side}, lat_error={err_num / err_den:.4f}")
+        # print(f"Track Error Calculation: num={err_num:.4f}, den={err_den:.4f}, side={side}, lat_error={err_num / err_den:.4f}")
         lat_error = err_num / err_den
         return track_idx, side, lat_error
 
@@ -221,11 +224,11 @@ class Track:
     @property
     def tangent_angle(self):
         return self._tangent_angle
-    
+
     @property
     def x_rate(self):
         return self._x_rate
-    
+
     @property
     def y_rate(self):
         return self._y_rate
@@ -248,6 +251,7 @@ class CarRacingPacejkaEnv(gym.Env):
         self.track = Track(track_yaml)
         self.render_mode = render_mode
         self.dt = config.dt
+        self._succeed_travel_distance = self.track.track_length * 2.0 # HARDCODED
         
         # Action: [Steering angle, Throttle]
         # Steering: -1 to 1 (mapped to -max_steer to max_steer)
@@ -262,11 +266,35 @@ class CarRacingPacejkaEnv(gym.Env):
         self.observation_space = spaces.Box(
             low=-np.inf, high=np.inf, shape=(6,), dtype=np.float32
         )
+
+        self.device = (
+            torch.device(0)
+            if torch.cuda.is_available()
+            else torch.device("cpu")
+        )
+
+        # self.fake_tensordict = TensorDict(
+        #     fields={
+        #         'action': torch.tensor([[0.1, 0.2]], device=device),
+        #         'done': Tensor([[True]], device=device),
+        #         'next': TensorDict(
+        #             fields={
+        #                 'done': Tensor([[True]], device=device),
+        #                 'observation': Tensor([[0.1, 0.2, 0.3, 0.4, 0.05, 0.6]], device=device),
+        #                 'reward': Tensor([[0.1]], device=device),
+        #                 'terminated': Tensor([[True]], device=device)},
+        #             batch_size=torch.Size([1]),
+        #             device=device),
+        #         'observation': Tensor([[0.1, 0.2, 0.3, 0.4, 0.05, 0.6]], device=device),
+        #         'terminated': Tensor([[True]], device=device)},
+        #     batch_size=torch.Size([1]),
+        #     device=device)
         
         # State: [x, y, yaw, vx, vy, r]
         self.state = None
         self.prev_progress = 0
         self.num_laps = 0
+        self.sim_step_counter = 0
         self.fig, self.ax = None, None
 
 
@@ -292,6 +320,7 @@ class CarRacingPacejkaEnv(gym.Env):
         self.prev_progress = progress
         self.start_progress = progress
         self.num_laps = 0
+        self.sim_step_counter = 0
         
         return obs, {
             'progress': progress,
@@ -321,20 +350,21 @@ class CarRacingPacejkaEnv(gym.Env):
     def step(self, normalized_action: np.ndarray):
         vehicle_action = self.map_normalized_action_to_vehicle_action(normalized_action)
         self.state = self.vehicle.step_dynamics(self.state, vehicle_action)
+        self.sim_step_counter += 1
 
         # Get track info
         progress, lateral_error, heading_error = self.track.get_info(self.state)
         # Handle lap counting and progress wrapping [HARD CODED PARAMETERS]
         if self.prev_progress >= (self.num_laps + 0.95) * self.track.track_length and progress < 0.05 * self.track.track_length:
             self.num_laps += 1
-            print(f"Lap Completed! Total Laps: {self.num_laps}")
+            # print(f"Lap Completed! Total Laps: {self.num_laps}")
         progress += self.num_laps * self.track.track_length
 
         # Calculate Reward
         progress_reward = (progress - self.prev_progress) / self.dt * 0.1
-        centerline_penalty = -abs(lateral_error) * 0.1
-        heading_penalty = -abs(heading_error) * 0.05
-        speed_reward = self.state[PacejkaVehicleState.VX_B.value] * 0.001
+        centerline_penalty = -abs(lateral_error) * 0.01
+        heading_penalty = -abs(heading_error) * 0.02
+        speed_reward = self.state[PacejkaVehicleState.VX_B.value] * 0.01
 
         reward = progress_reward + centerline_penalty + heading_penalty + speed_reward
 
@@ -342,11 +372,11 @@ class CarRacingPacejkaEnv(gym.Env):
         terminated = False
         if abs(lateral_error) > (self.track.track_width / 2.0):
             terminated = True
-            reward -= 10.0 # Off-track penalty
+            reward -= 500.0 # Off-track penalty
 
-        if (progress - self.start_progress) >= self.track.track_length * 2.0: # Two laps completed
+        if (progress - self.start_progress) >= self._succeed_travel_distance:
             terminated = True
-            reward += 100.0 # Lap completion reward
+            reward += 500.0 - self.sim_step_counter * self.dt
 
         # Truncation (Time limit)
         truncated = False
@@ -362,7 +392,7 @@ class CarRacingPacejkaEnv(gym.Env):
             'heading_error': heading_error
         }
             
-        return self._get_obs(), reward, terminated, truncated, info
+        return self._get_obs(), np.array([reward], dtype=np.float32), np.array([terminated]), np.array([truncated]), info
 
     def render(self, vehicle_action=None):
         if self.fig is None:

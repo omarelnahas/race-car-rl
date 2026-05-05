@@ -15,7 +15,7 @@ env = CarRacingPacejkaEnv(config=gym_env_config, track_yaml=os.path.join(local_p
 pp_controller = PurePursuitController(track=env.track, vehicle=env.vehicle)
 
 obs, info = env.reset()
-total_reward = 0
+total_reward = 0.0
 last_lateral_error = 0.
 
 for step in range(2000):
@@ -28,10 +28,10 @@ for step in range(2000):
     action = pp_controller.get_action(state)
     normalized_action = env.normalize_action(action)
     
-    print(f"Step: {step}. lateral_error={lateral_error}. Action: Steer={normalized_action[0]:.2f}, Throttle={normalized_action[1]:.2f}. Progress: {progress:.1f}m")
-    
     obs, reward, terminated, truncated, info = env.step(normalized_action)
-    total_reward += reward
+    total_reward += reward[0]
+
+    print(f"Step: {step}. lateral_error={lateral_error}. Action: Steer={normalized_action[0]:.2f}, Throttle={normalized_action[1]:.2f}. Progress: {progress:.1f}m. Total Reward: {total_reward:.2f}")
     
     if terminated or truncated:
         print(f"Finished at step {step}! Total Reward: {total_reward:.2f}, Progress: {info['progress']:.1f}m")
