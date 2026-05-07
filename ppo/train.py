@@ -44,8 +44,8 @@ def train():
     lr = 3e-4
     max_grad_norm = 1.0
 
-    frames_per_batch = 1000
-    total_frames = 1000000
+    frames_per_batch = 4096
+    total_frames = 5000000
     sub_batch_size = 64  # cardinality of the sub-samples gathered from the current data in the inner loop
     num_epochs = 10  # optimization steps per batch of data collected
     clip_epsilon = (
@@ -53,7 +53,7 @@ def train():
     )
     gamma = 0.99
     lmbda = 0.95
-    entropy_eps = 1e-2
+    entropy_eps = 2e-3
 
     # Create the environment
     gym_env_config = get_gym_env_config(os.path.join(local_path, "..", "config", "gym_env_config.yaml"))
@@ -61,7 +61,7 @@ def train():
     env_torchrl = GymWrapper(env_race_car, device=device)
 
     norm_transform = ObservationNorm(in_keys=["observation"])
-    env = TransformedEnv(env_torchrl, Compose(InitTracker(), norm_transform, StepCounter(max_steps=3000)))
+    env = TransformedEnv(env_torchrl, Compose(InitTracker(), norm_transform, StepCounter(max_steps=1500)))
     norm_transform.init_stats(num_iter=1000, reduce_dim=0)
 
     actor_net = nn.Sequential(
@@ -187,27 +187,27 @@ def train():
         stepcount_str = f"step count (max): {logs['step_count'][-1]}"
         logs["lr"].append(optim.param_groups[0]["lr"])
         lr_str = f"lr policy: {logs['lr'][-1]: 4.4f}"
-        if i % 10 == 0:
-            # We evaluate the policy once every 10 batches of data.
-            # Evaluation is rather simple: execute the policy without exploration
-            # (take the expected value of the action distribution) for a given
-            # number of steps (1000, which is our ``env`` horizon).
-            # The ``rollout`` method of the ``env`` can take a policy as argument:
-            # it will then execute this policy at each step.
-            with set_exploration_type(ExplorationType.DETERMINISTIC), torch.no_grad():
-                # execute a rollout with the trained policy
-                eval_rollout = env.rollout(1000, policy_module_actor)
-                logs["eval reward"].append(eval_rollout["next", "reward"].mean().item())
-                logs["eval reward (sum)"].append(
-                    eval_rollout["next", "reward"].sum().item()
-                )
-                logs["eval step_count"].append(eval_rollout["step_count"].max().item())
-                eval_str = (
-                    f"eval cumulative reward: {logs['eval reward (sum)'][-1]: 4.4f} "
-                    f"(init: {logs['eval reward (sum)'][0]: 4.4f}), "
-                    f"eval step-count: {logs['eval step_count'][-1]}"
-                )
-                del eval_rollout
+
+        # Evaluation is rather simple: execute the policy without exploration
+        # (take the expected value of the action distribution) for a given
+        # number of steps (1000, which is our ``env`` horizon).
+        # The ``rollout`` method of the ``env`` can take a policy as argument:
+        # it will then execute this policy at each step.
+        with set_exploration_type(ExplorationType.DETERMINISTIC), torch.no_grad():
+            # execute a rollout with the trained policy
+            eval_rollout = env.rollout(1000, policy_module_actor)
+            logs["eval reward"].append(eval_rollout["next", "reward"].mean().item())
+            logs["eval reward (sum)"].append(
+                eval_rollout["next", "reward"].sum().item()
+            )
+            logs["eval step_count"].append(eval_rollout["step_count"].max().item())
+            eval_str = (
+                f"eval cumulative reward: {logs['eval reward (sum)'][-1]: 4.4f} "
+                f"(init: {logs['eval reward (sum)'][0]: 4.4f}), "
+                f"eval step-count: {logs['eval step_count'][-1]}"
+            )
+            del eval_rollout
+
         pbar.set_description(", ".join([eval_str, cum_reward_str, stepcount_str, lr_str]))
 
         # We're also using a learning rate scheduler. Like the gradient clipping,

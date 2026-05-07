@@ -32,7 +32,7 @@ def pick_checkpoint(models_dir: str) -> str:
     return checkpoints[choice]
 
 
-def test(checkpoint_path: str | None = None, max_steps: int = 3000):
+def test(checkpoint_path: str | None = None, max_steps: int = 1500):
     device = torch.device("cpu")
     num_cells = 256
 
@@ -128,6 +128,6 @@ def test(checkpoint_path: str | None = None, max_steps: int = 3000):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--checkpoint", type=str, default=None, help="Path to .pth checkpoint")
-    parser.add_argument("--max-steps", type=int, default=3000, help="Max steps per episode")
+    parser.add_argument("--max-steps", type=int, default=2000, help="Max steps per episode")
     args = parser.parse_args()
     test(checkpoint_path=args.checkpoint, max_steps=args.max_steps)

@@ -262,9 +262,9 @@ class CarRacingPacejkaEnv(gym.Env):
             dtype=np.float32
         )
         
-        # Observation: State
+        # Observation: State + lateral and heading errors
         self.observation_space = spaces.Box(
-            low=-np.inf, high=np.inf, shape=(6,), dtype=np.float32
+            low=-np.inf, high=np.inf, shape=(8,), dtype=np.float32
         )
 
         self.device = (
@@ -272,23 +272,6 @@ class CarRacingPacejkaEnv(gym.Env):
             if torch.cuda.is_available()
             else torch.device("cpu")
         )
-
-        # self.fake_tensordict = TensorDict(
-        #     fields={
-        #         'action': torch.tensor([[0.1, 0.2]], device=device),
-        #         'done': Tensor([[True]], device=device),
-        #         'next': TensorDict(
-        #             fields={
-        #                 'done': Tensor([[True]], device=device),
-        #                 'observation': Tensor([[0.1, 0.2, 0.3, 0.4, 0.05, 0.6]], device=device),
-        #                 'reward': Tensor([[0.1]], device=device),
-        #                 'terminated': Tensor([[True]], device=device)},
-        #             batch_size=torch.Size([1]),
-        #             device=device),
-        #         'observation': Tensor([[0.1, 0.2, 0.3, 0.4, 0.05, 0.6]], device=device),
-        #         'terminated': Tensor([[True]], device=device)},
-        #     batch_size=torch.Size([1]),
-        #     device=device)
         
         # State: [x, y, yaw, vx, vy, r]
         self.state = None
@@ -330,9 +313,10 @@ class CarRacingPacejkaEnv(gym.Env):
 
 
     def _get_obs(self):
-        return self.state.copy()
+        _, lateral_error, heading_error = self.track.get_info(self.state)
+        return np.concatenate((self.state, [lateral_error, heading_error]))
 
-    
+
     def normalize_action(self, action: np.ndarray):
          # Map to [-1, 1]
         normalized_steer = action[0] / self.vehicle.max_steer
@@ -361,22 +345,23 @@ class CarRacingPacejkaEnv(gym.Env):
         progress += self.num_laps * self.track.track_length
 
         # Calculate Reward
-        progress_reward = (progress - self.prev_progress) / self.dt * 0.1
-        centerline_penalty = -abs(lateral_error) * 0.01
-        heading_penalty = -abs(heading_error) * 0.02
-        speed_reward = self.state[PacejkaVehicleState.VX_B.value] * 0.01
+        boundary_fraction = abs(lateral_error) / self.track.track_width * 2.0   # 0 at centre, 1 at edge
+        boundary_penalty = -max(0.0, boundary_fraction - 0.3) ** 2 * 0.2
+        heading_penalty = -abs(heading_error) * 0.05
+        speed_reward = self.state[PacejkaVehicleState.VX_B.value] * 0.1
+        progress_reward = (progress - self.prev_progress) * 0.5
 
-        reward = progress_reward + centerline_penalty + heading_penalty + speed_reward
+        reward = boundary_penalty + heading_penalty + speed_reward + progress_reward
 
         # Check Termination
         terminated = False
         if abs(lateral_error) > (self.track.track_width / 2.0):
             terminated = True
-            reward -= 500.0 # Off-track penalty
+            reward -= 20.0 # Off-track penalty
 
         if (progress - self.start_progress) >= self._succeed_travel_distance:
             terminated = True
-            reward += 500.0 - self.sim_step_counter * self.dt
+            reward += 20.0
 
         # Truncation (Time limit)
         truncated = False
