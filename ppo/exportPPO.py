@@ -28,7 +28,7 @@ class ActorInferenceModule(nn.Module):
         self.register_buffer('scale', scale)
 
     def forward(self, obs: torch.Tensor) -> torch.Tensor:
-        obs_norm = (obs - self.loc) / self.scale
+        obs_norm = obs * self.scale + self.loc
         raw = self.net(obs_norm)                 # [batch, 2 * action_dim]
         mean = raw[..., :raw.shape[-1] // 2]     # first half = loc (NormalParamExtractor convention)
         return torch.tanh(mean)                  # deterministic TanhNormal mean for bounds [-1, 1]
