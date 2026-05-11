@@ -36,6 +36,11 @@ class GymEnvConfig:
     eps: 0.2
 
     dt: 0.025
+    n_lookahead: 5
+    lookahead_step: 10
+    vx_noise_std: 0.01
+    vy_noise_std: 0.002
+    yaw_rate_noise_std: 0.01
 
 
 def get_gym_env_config(yaml_path):

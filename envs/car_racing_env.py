@@ -196,6 +196,12 @@ class Track:
         heading_error = (tangent_angle - state[PacejkaVehicleState.YAW.value] + math.pi) % (2 * math.pi) - math.pi
         return self._arc_length[track_point_idx], lateral_error, heading_error
     
+    def get_lookahead_centerline_points(self, current_idx: int, n_lookahead: int, lookahead_step: int) -> np.ndarray:
+        """Returns n_lookahead centerline points ahead of current_idx, each spaced lookahead_step indices apart."""
+        n_pts = self._trajectory_coordinates.shape[0]
+        indices = [(current_idx + (i + 1) * lookahead_step) % n_pts for i in range(n_lookahead)]
+        return self._trajectory_coordinates[indices, :]
+
     def get_track_error(self, state: np.ndarray):
         track_idx, _ = self.get_closest_track_point_idx(state[:PacejkaVehicleState.Y.value + 1])
 
@@ -252,7 +258,9 @@ class CarRacingPacejkaEnv(gym.Env):
         self.render_mode = render_mode
         self.dt = config.dt
         self._succeed_travel_distance = self.track.track_length * 2.0 # HARDCODED
-        
+        self._n_lookahead = config.n_lookahead
+        self._lookahead_step = config.lookahead_step
+
         # Action: [Steering angle, Throttle]
         # Steering: -1 to 1 (mapped to -max_steer to max_steer)
         # Throttle: -1 to 1 (0 to Throttle)
@@ -261,10 +269,11 @@ class CarRacingPacejkaEnv(gym.Env):
             high=np.array([np.float32(1.0), np.float32(1.0)]), 
             dtype=np.float32
         )
-        
-        # Observation: State + lateral and heading errors
+
+        # Observation: State + lateral/heading errors + lookahead centerline points (body frame)
+        obs_dim = 3 + 2 + 2 * self._n_lookahead
         self.observation_space = spaces.Box(
-            low=-np.inf, high=np.inf, shape=(8,), dtype=np.float32
+            low=-np.inf, high=np.inf, shape=(obs_dim,), dtype=np.float32
         )
 
         self.device = (
@@ -313,8 +322,20 @@ class CarRacingPacejkaEnv(gym.Env):
 
 
     def _get_obs(self):
-        _, lateral_error, heading_error = self.track.get_info(self.state)
-        return np.concatenate((self.state, [lateral_error, heading_error]))
+        track_idx, lateral_error = self.track.get_closest_track_point_idx(self.state[:2])
+        tangent_angle = self.track.tangent_angle[track_idx]
+        heading_error = (tangent_angle - self.state[PacejkaVehicleState.YAW] + math.pi) % (2 * math.pi) - math.pi
+
+        lookahead_pts = self.track.get_lookahead_centerline_points(track_idx, self._n_lookahead, self._lookahead_step)
+        x, y, yaw = self.state[0], self.state[1], self.state[2]
+        dx = lookahead_pts[:, 0] - x
+        dy = lookahead_pts[:, 1] - y
+        cos_yaw, sin_yaw = np.cos(yaw), np.sin(yaw)
+        x_body = dx * cos_yaw + dy * sin_yaw   # forward axis
+        y_body = -dx * sin_yaw + dy * cos_yaw  # left axis
+        lookahead_flat = np.stack([x_body, y_body], axis=1).flatten()
+
+        return np.concatenate((self.state[PacejkaVehicleState.VX_B:], [lateral_error, heading_error], lookahead_flat), dtype=np.float32)
 
 
     def normalize_action(self, action: np.ndarray):
