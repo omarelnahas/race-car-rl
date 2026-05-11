@@ -88,6 +88,9 @@ def test(checkpoint_path: str | None = None, max_steps: int = 1500):
     norm_transform.register_buffer("loc", norm_state["loc"])
     norm_transform.register_buffer("scale", norm_state["scale"])
 
+    norm_loc = norm_transform.loc.cpu().numpy()
+    norm_scale = norm_transform.scale.cpu().numpy()
+
     # Trigger lazy layer initialization, then load trained weights
     td_sample = env.reset()
     with torch.no_grad():
@@ -106,6 +109,7 @@ def test(checkpoint_path: str | None = None, max_steps: int = 1500):
     td = env.reset()
     with set_exploration_type(ExplorationType.DETERMINISTIC), torch.no_grad():
         while True:
+            # print(f"Step: {n_steps} | obs: {(td['observation'].cpu().numpy() - norm_loc) / norm_scale}")
             td = policy_module_actor(td)
             td = env.step(td)
             reward = td["next", "reward"].item()
@@ -128,6 +132,6 @@ def test(checkpoint_path: str | None = None, max_steps: int = 1500):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--checkpoint", type=str, default=None, help="Path to .pth checkpoint")
-    parser.add_argument("--max-steps", type=int, default=2000, help="Max steps per episode")
+    parser.add_argument("--max-steps", type=int, default=1500, help="Max steps per episode")
     args = parser.parse_args()
     test(checkpoint_path=args.checkpoint, max_steps=args.max_steps)
