@@ -265,8 +265,8 @@ class CarRacingPacejkaEnv(gym.Env):
         # Steering: -1 to 1 (mapped to -max_steer to max_steer)
         # Throttle: -1 to 1 (0 to Throttle)
         self.action_space = spaces.Box(
-            low=np.array([np.float32(-1.0), np.float32(-1.0)]), 
-            high=np.array([np.float32(1.0), np.float32(1.0)]), 
+            low=np.array([np.float32(-1.0), np.float32(-1.0)]),
+            high=np.array([np.float32(1.0), np.float32(1.0)]),
             dtype=np.float32
         )
 
@@ -298,9 +298,9 @@ class CarRacingPacejkaEnv(gym.Env):
         x, y = self.track.trajectory_coordinates[start_idx, :]
         yaw = self.track.tangent_angle[start_idx]
 
-        x += np.random.uniform(-0.05, 0.05)
-        y += np.random.uniform(-0.05, 0.05)
-        yaw += np.random.uniform(-0.1, 0.1)
+        x += np.random.uniform(-0.25, 0.25)
+        y += np.random.uniform(-0.25, 0.25)
+        yaw += np.random.uniform(-0.3, 0.3)
         vx_b = np.random.uniform(0.0, 0.5)
         vy_b = np.random.uniform(-0.1, 0.1)
         yaw_rate = np.random.uniform(-0.1, 0.1)
@@ -355,6 +355,9 @@ class CarRacingPacejkaEnv(gym.Env):
     def step(self, normalized_action: np.ndarray):
         vehicle_action = self.map_normalized_action_to_vehicle_action(normalized_action)
         self.state = self.vehicle.step_dynamics(self.state, vehicle_action)
+        self.state[PacejkaVehicleState.VX_B] += np.random.normal(0, 0.01)
+        self.state[PacejkaVehicleState.VY_B] += np.random.normal(0, 0.002)
+        self.state[PacejkaVehicleState.YAW_RATE] += np.random.normal(0, 0.01)
         self.sim_step_counter += 1
 
         # Get track info
