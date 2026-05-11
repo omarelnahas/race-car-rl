@@ -24,7 +24,7 @@ for step in range(2000):
     heading_error = info['heading_error']
     lateral_error = info['lateral_error']
     
-    state=obs
+    state=env.state
     action = pp_controller.get_action(state)
     normalized_action = env.normalize_action(action)
     
