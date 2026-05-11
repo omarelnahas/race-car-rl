@@ -383,9 +383,7 @@ class CarRacingPacejkaEnv(gym.Env):
             terminated = True
             reward -= 20.0 # Off-track penalty
 
-        if (progress - self.start_progress) >= self._succeed_travel_distance:
-            terminated = True
-            reward += 20.0
+        # NOTE: In train.py, the max_step termination is set. One episode simply runs until the car leaves the track or hits the specified number of steps.
 
         # Truncation (Time limit)
         truncated = False
