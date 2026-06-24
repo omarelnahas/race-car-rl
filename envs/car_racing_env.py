@@ -368,20 +368,31 @@ class CarRacingPacejkaEnv(gym.Env):
             # print(f"Lap Completed! Total Laps: {self.num_laps}")
         progress += self.num_laps * self.track.track_length
 
-        # Calculate Reward
-        boundary_fraction = abs(lateral_error) / self.track.track_width * 2.0   # 0 at centre, 1 at edge
-        boundary_penalty = -max(0.0, boundary_fraction - 0.2) ** 2 * 0.4        # tighter deadband, stronger penalty
-        heading_penalty = -abs(heading_error) * 0.15                            # 3x stronger: encourages track-tangent alignment
-        survival_bonus = 0.01                                                    # dense reward just for staying on track
-        progress_reward = (progress - self.prev_progress) * 1.0                 # doubled: main driving signal
+        # ---- speed-focused reward ----
+        # Primary signal: progress along the track = forward speed in the racing direction.
+        # (Do NOT swap this for raw vx_b — that rewards sideways/off-line speed.)
+        progress_reward = (progress - self.prev_progress) * 20.0
 
-        reward = boundary_penalty + heading_penalty + survival_bonus + progress_reward
+        # Small bootstrap so the policy learns early that throttle pays — helps it
+        # escape the slow-but-safe local optimum the old reward converged to.
+        speed_reward = 0.10 * self.state[PacejkaVehicleState.VX_B]
+
+        # Stay on track, but ONLY penalize near the edge so the car can use the full
+        # track width (apex-cutting) instead of timidly hugging the centerline.
+        boundary_fraction = abs(lateral_error) / self.track.track_width * 2.0
+        boundary_penalty  = -max(0.0, boundary_fraction - 0.6) ** 2 * 1.0
+
+        # Heading penalty REMOVED: forcing tangent alignment forbids true racing lines.
+        # If the car becomes unstable/spins in training, add back a tiny term:
+        #   heading_penalty = -abs(heading_error) * 0.02  (and add it to `reward`)
+
+        reward = progress_reward + speed_reward + boundary_penalty
 
         # Check Termination
         terminated = False
         if abs(lateral_error) > (self.track.track_width / 2.0):
             terminated = True
-            reward -= 15.0  # reduced from 20 — still strong, less spiky for value network
+            reward -= 5.0   # modest: leaving the track already kills all future progress reward
 
         # NOTE: In train.py, the max_step termination is set. One episode simply runs until the car leaves the track or hits the specified number of steps.
 

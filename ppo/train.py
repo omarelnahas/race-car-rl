@@ -54,7 +54,7 @@ def train():
     )
     gamma = 0.99
     lmbda = 0.95
-    entropy_eps = 5e-3
+    entropy_eps = 1e-2
 
     # Create the environment
     gym_env_config = get_gym_env_config(os.path.join(local_path, "..", "config", "gym_env_config.yaml"))
