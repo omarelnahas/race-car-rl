@@ -370,18 +370,18 @@ class CarRacingPacejkaEnv(gym.Env):
 
         # Calculate Reward
         boundary_fraction = abs(lateral_error) / self.track.track_width * 2.0   # 0 at centre, 1 at edge
-        boundary_penalty = -max(0.0, boundary_fraction - 0.3) ** 2 * 0.2
-        heading_penalty = -abs(heading_error) * 0.05
-        speed_reward = self.state[PacejkaVehicleState.VX_B.value] * 0.1
-        progress_reward = (progress - self.prev_progress) * 0.5
+        boundary_penalty = -max(0.0, boundary_fraction - 0.2) ** 2 * 0.4        # tighter deadband, stronger penalty
+        heading_penalty = -abs(heading_error) * 0.15                            # 3x stronger: encourages track-tangent alignment
+        survival_bonus = 0.01                                                    # dense reward just for staying on track
+        progress_reward = (progress - self.prev_progress) * 1.0                 # doubled: main driving signal
 
-        reward = boundary_penalty + heading_penalty + speed_reward + progress_reward
+        reward = boundary_penalty + heading_penalty + survival_bonus + progress_reward
 
         # Check Termination
         terminated = False
         if abs(lateral_error) > (self.track.track_width / 2.0):
             terminated = True
-            reward -= 20.0 # Off-track penalty
+            reward -= 15.0  # reduced from 20 — still strong, less spiky for value network
 
         # NOTE: In train.py, the max_step termination is set. One episode simply runs until the car leaves the track or hits the specified number of steps.
 

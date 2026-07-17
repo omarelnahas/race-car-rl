@@ -11,6 +11,7 @@ from torchrl.data.replay_buffers.samplers import SamplerWithoutReplacement
 from torchrl.data.replay_buffers.storages import LazyTensorStorage
 from torchrl.envs.transforms import ObservationNorm, InitTracker
 from torchrl.envs import GymWrapper, TransformedEnv, StepCounter, Compose
+from torchrl.envs import default_info_dict_reader
 
 from torchrl.collectors import Collector
 from torchrl.envs.libs.gym import GymEnv
@@ -59,10 +60,15 @@ def train():
     gym_env_config = get_gym_env_config(os.path.join(local_path, "..", "config", "gym_env_config.yaml"))
     env_race_car = CarRacingPacejkaEnv(config=gym_env_config, track_yaml=os.path.join(local_path, "..", "tracks", "FREIBURG_FULL_TRACK.yaml"))
     env_torchrl = GymWrapper(env_race_car, device=device)
+    env_torchrl.set_info_dict_reader(
+        default_info_dict_reader(["lateral_error", "heading_error", "progress"])
+    )
 
     norm_transform = ObservationNorm(in_keys=["observation"])
     env = TransformedEnv(env_torchrl, Compose(InitTracker(), norm_transform, StepCounter(max_steps=1500)))
     norm_transform.init_stats(num_iter=1000, reduce_dim=0)
+    print("Obs norm mean:", norm_transform.loc)
+    print("Obs norm std: ", norm_transform.scale)
 
     actor_net = nn.Sequential(
         nn.LazyLinear(num_cells, device=device),
@@ -202,10 +208,18 @@ def train():
                     eval_rollout["next", "reward"].sum().item()
                 )
                 logs["eval step_count"].append(eval_rollout["step_count"].max().item())
+
+                # Log tracking quality metrics from info dict
+                lat_err = eval_rollout["next", "lateral_error"].abs().mean().item()
+                head_err = eval_rollout["next", "heading_error"].abs().mean().item()
+                logs["eval lat_err"].append(lat_err)
+                logs["eval head_err"].append(head_err)
+
                 eval_str = (
                     f"eval cumulative reward: {logs['eval reward (sum)'][-1]: 4.4f} "
                     f"(init: {logs['eval reward (sum)'][0]: 4.4f}), "
-                    f"eval step-count: {logs['eval step_count'][-1]}"
+                    f"eval step-count: {logs['eval step_count'][-1]}, "
+                    f"lat_err: {lat_err:.3f}m, head_err: {head_err:.3f}rad"
                 )
                 del eval_rollout
 
